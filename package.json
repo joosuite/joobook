@@ -1,7 +1,15 @@
 {
   "name": "joobook",
-  "version": "0.1.1",
-  "description": "A keyboard-driven EPUB and text reader for the terminal",
+  "version": "0.2.1",
+  "description": "A keyboard-driven EPUB, TXT, and PDF reader for the terminal",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/joosuite/joobook.git"
+  },
+  "homepage": "https://github.com/joosuite/joobook#readme",
+  "bugs": {
+    "url": "https://github.com/joosuite/joobook/issues"
+  },
   "type": "module",
   "bin": {
     "joobook": "dist/cli.js"
@@ -12,7 +20,7 @@
     "README.md"
   ],
   "engines": {
-    "node": ">=22"
+    "node": ">=22.13.0"
   },
   "scripts": {
     "dev": "tsx src/cli.tsx",
@@ -28,6 +36,7 @@
     "html-to-text": "^9.0.5",
     "htmlparser2": "^8.0.2",
     "ink": "^6.8.0",
+    "pdfjs-dist": "6.5.438",
     "react": "^19.2.0",
     "string-width": "^8.1.0",
     "zod": "^4.1.0"

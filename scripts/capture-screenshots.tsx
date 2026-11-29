@@ -34,7 +34,7 @@ class Output extends Writable {
   constructor(readonly columns: number, readonly rows: number) {super();}
   override _write(chunk: Buffer, _encoding: BufferEncoding, done: (error?: Error | null) => void) {this.frame = chunk.toString(); done();}
 }
-type Capture = {name: string; columns: number; rows: number; steps?: [string, string][]; light?: boolean; missing?: boolean; system?: boolean; tables?: boolean};
+type Capture = {name: string; columns: number; rows: number; steps?: [string, string][]; light?: boolean; missing?: boolean; system?: boolean; tables?: boolean; pdf?: boolean};
 const captures: Capture[] = [
   {name: 'library-wide', columns: 120, rows: 36},
   {name: 'reader-wide', columns: 120, rows: 36, steps: [['\r', 'CHAPTER 1']]},
@@ -57,6 +57,13 @@ const captures: Capture[] = [
   {name: 'tables-wide', columns: 100, rows: 36, system: true, tables: true, steps: [['\r', 'Workshop options']]},
   {name: 'tables-minimum', columns: 36, rows: 19, system: true, tables: true, steps: [['\r', 'Row 1']]},
   {name: 'tables-minimum-next', columns: 36, rows: 19, system: true, tables: true, steps: [['\r', 'Row 1'], ['\x1b[C', 'Problem']]},
+  {name: 'pdf-reader-wide', columns: 100, rows: 36, pdf: true, steps: [['\r', 'PAGE 1 / 3']]},
+  {name: 'pdf-reader-minimum', columns: 36, rows: 19, pdf: true, steps: [['\r', 'PAGE 1 / 3']]},
+  {name: 'pdf-contents', columns: 100, rows: 36, pdf: true, steps: [['\r', 'PAGE 1 / 3'], ['t', 'Contents']]},
+  {name: 'pdf-blank-minimum', columns: 36, rows: 19, pdf: true, steps: [['\r', 'PAGE 1 / 3'], [']', 'PAGE 2 / 3']]},
+  {name: 'pdf-find', columns: 100, rows: 36, pdf: true, steps: [['\r', 'PAGE 1 / 3'], ['/', 'find in book'], ['Needle', 'Needle'], ['\r', '1 matches']]},
+  {name: 'pdf-note', columns: 100, rows: 36, pdf: true, steps: [['\r', 'PAGE 1 / 3'], ['/', 'find in book'], ['Needle', 'Needle'], ['\r', '1 matches'], ['\r', 'PAGE 3 / 3'], ['v', 'VISUAL'], ['n', 'Your note'], ['Remember this passage.', 'Remember this passage.']]},
+  {name: 'pdf-goto-minimum', columns: 36, rows: 19, pdf: true, steps: [['\r', 'PAGE 1 / 3'], ['g', 'p 1–3.']]},
 ];
 
 function crc32(bytes: Uint8Array): number {
@@ -80,7 +87,7 @@ function color(number: number, rgb: boolean, palette: boolean, fallback: string,
   return `rgb(${level(Math.floor(n / 36))},${level(Math.floor(n / 6) % 6)},${level(n % 6)})`;
 }
 async function capture(spec: Capture) {
-  const demo = await createDemo(spec.missing, spec.tables), stdout = new Output(spec.columns, spec.rows), stdin = new Input();
+  const demo = await createDemo(spec.missing, spec.tables, spec.pdf), stdout = new Output(spec.columns, spec.rows), stdin = new Input();
   // An illustrative blue terminal profile tests inherited colors, not a joobook palette.
   const palette = spec.system ? {...palettes.dark, background: '#2453aa', text: '#ffffff'} : palettes[spec.light ? 'light' : 'dark'];
   const ansi = spec.system ? ansi16.map((value, i) => ({1: '#ffd0d0', 2: '#caf5ae', 3: '#fff2ad', 6: '#bbf0ff'}[i] || value)) : ansi16;
@@ -96,7 +103,7 @@ async function capture(spec: Capture) {
   };
   const terminal = new xterm.Terminal({cols: spec.columns, rows: spec.rows, convertEol: true, allowProposedApi: true, scrollback: 0});
   try {
-    await wait('The Reading Room');
+    await wait(demo.mainTitle);
     for (const [keys, expected] of spec.steps || []) {stdin.write(keys); await wait(expected);}
     await new Promise<void>(resolve => terminal.write(stdout.frame, resolve));
     const canvas = createCanvas(spec.columns * 9 + 24, spec.rows * 21 + 24), context = canvas.getContext('2d');

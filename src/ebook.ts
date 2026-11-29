@@ -10,6 +10,7 @@ import {extractTables} from './tables.js';
 
 const MAX_FILE = 64 * 1024 * 1024;
 const MAX_EXPANDED = 128 * 1024 * 1024;
+export type ReadOptions = {signal?: AbortSignal; onProgress?: (pages: number, total: number) => void};
 const parser = new XMLParser({ignoreAttributes: false, removeNSPrefix: true, processEntities: false, parseTagValue: false, attributeNamePrefix: '@'});
 type Xml = Record<string, any>;
 const array = <T>(x: T | T[] | undefined): T[] => x === undefined ? [] : Array.isArray(x) ? x : [x];
@@ -138,16 +139,21 @@ export function parseTxt(bytes: Uint8Array, name: string): Ebook {
   }
   return {id: createHash('sha256').update(bytes).digest('hex'), title: name, author: 'Unknown author', format: 'TXT', chapters, contents, characters: chapters.reduce((n, c) => n + c.text.length, 0)};
 }
-export async function readEbook(file: string): Promise<{book: Ebook; path: string}> {
+export async function readEbook(file: string, options: ReadOptions = {}): Promise<{book: Ebook; path: string}> {
+  options.signal?.throwIfAborted();
   const path = await realpath(file);
   const info = await stat(path);
-  if (!info.isFile()) throw new Error('Choose an EPUB or TXT file, not a directory.');
+  if (!info.isFile()) throw new Error('Choose an EPUB, TXT, or PDF file, not a directory.');
   if (info.size > MAX_FILE) throw new Error('This file exceeds the 64 MiB import limit.');
   const extension = extname(path).toLowerCase();
-  if (!['.epub', '.txt'].includes(extension)) throw new Error('Only .epub and .txt files are supported.');
-  const bytes = await readFile(path);
+  if (!['.epub', '.txt', '.pdf'].includes(extension)) throw new Error('Only .epub, .txt, and .pdf files are supported.');
+  const bytes = await readFile(path, {signal: options.signal});
   if (bytes.length > MAX_FILE) throw new Error('This file exceeds the 64 MiB import limit.');
   const fallback = singleLine(basename(path, extname(path)).replace(/[_-]+/g, ' '));
-  try {return {book: extension === '.epub' ? parseEpub(bytes, fallback) : parseTxt(bytes, fallback), path};}
+  try {
+    const book = extension === '.pdf' ? await (await import('./pdf.js')).parsePdf(bytes, fallback, options) : extension === '.epub' ? parseEpub(bytes, fallback) : parseTxt(bytes, fallback);
+    options.signal?.throwIfAborted();
+    return {book, path};
+  }
   catch (error) {throw new Error(`Cannot read ${singleLine(basename(path))}: ${(error as Error).message}`);}
 }

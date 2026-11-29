@@ -14,7 +14,7 @@ export const preferencesSchema = z.object({
 const bookmarkSchema = z.object({id: z.string(), name: z.string(), position: positionSchema, quote: z.string(), created: z.string()});
 const noteSchema = z.object({id: z.string(), position: positionSchema, end: z.number().int().nonnegative(), quote: z.string(), text: z.string(), created: z.string()});
 export const entrySchema = z.object({
-  id: z.string(), path: z.string(), title: z.string(), author: z.string(), format: z.enum(['EPUB', 'TXT']),
+  id: z.string(), path: z.string(), title: z.string(), author: z.string(), format: z.enum(['EPUB', 'TXT', 'PDF']),
   chapters: z.number().int().positive(), characters: z.number().int().positive(), added: z.string(), opened: z.string().default(''),
   chapterCount: z.number().int().nonnegative().optional(), location: z.string().optional(),
   position: positionSchema, percent: z.number().min(0).max(100),
@@ -30,9 +30,9 @@ export type Library = z.infer<typeof librarySchema>;
 export type SectionKind = 'chapter' | 'section' | 'part' | 'other';
 export type TableCell = {text: string; start: number; end: number; header: boolean; colspan: number; rowspan: number; align: 'left' | 'right' | 'center'};
 export type TableBlock = {start: number; end: number; caption?: {text: string; start: number; end: number}; rows: TableCell[][]};
-export type Chapter = {title: string; text: string; href: string; kind?: SectionKind; tables?: TableBlock[]};
+export type Chapter = {title: string; text: string; href: string; kind?: SectionKind; tables?: TableBlock[]; pageLabel?: string};
 export type ContentsItem = {title: string; position: Position; depth: number; kind: SectionKind; number?: number};
-export type Ebook = {id: string; title: string; author: string; format: 'EPUB' | 'TXT'; chapters: Chapter[]; characters: number; contents?: ContentsItem[]};
+export type Ebook = {id: string; title: string; author: string; format: Entry['format']; chapters: Chapter[]; characters: number; contents?: ContentsItem[]};
 export type TextPart = {text: string; start?: number; end?: number; style?: 'text' | 'accent' | 'border'; repeated?: boolean};
 export type TextLine = {text: string; start: number; end: number; parts?: TextPart[]};
 export type Match = {position: Position; end: number; snippet: string};
@@ -93,10 +93,20 @@ export function normalizePosition(book: Ebook, position: Position): Position {
 }
 export function progress(book: Ebook, position: Position): number {
   const p = normalizePosition(book, position);
+  if (book.format === 'PDF') {
+    const length = book.chapters[p.chapter]!.text.length;
+    const fraction = length ? p.offset / length : p.chapter === book.chapters.length - 1 ? 1 : 0;
+    return (p.chapter + fraction) / book.chapters.length * 100;
+  }
   const before = book.chapters.slice(0, p.chapter).reduce((n, c) => n + c.text.length, 0);
   return Math.min(100, (before + p.offset) / book.characters * 100);
 }
 export function atPercent(book: Ebook, percent: number): Position {
+  if (book.format === 'PDF') {
+    const page = book.chapters.length * clamp(percent, 0, 100) / 100;
+    const chapter = Math.min(Math.floor(page), book.chapters.length - 1);
+    return {chapter, offset: Math.floor((page - chapter) * book.chapters[chapter]!.text.length)};
+  }
   let offset = Math.floor(book.characters * clamp(percent, 0, 100) / 100);
   for (let chapter = 0; chapter < book.chapters.length; chapter++) {
     const length = book.chapters[chapter]!.text.length;
@@ -122,6 +132,10 @@ export function searchBook(book: Ebook, query: string, limit = 1000): Match[] {
   return matches;
 }
 export function parseLocation(value: string, book: Ebook): Position | undefined {
+  if (book.format === 'PDF') {
+    const page = value.trim().match(/^p(?:age)?\s*(\d+)$/i);
+    if (page) {const number = Number(page[1]); return number >= 1 && number <= book.chapters.length ? {chapter: number - 1, offset: 0} : undefined;}
+  }
   const chapter = value.trim().match(/^ch\s*(\d+)$/i);
   if (chapter) {const entry = chapterEntries(book)[Number(chapter[1]) - 1]; return entry ? {...entry.position} : undefined;}
   if (!/^\d+(?:\.\d+)?%?$/.test(value.trim())) return;
@@ -137,11 +151,21 @@ export function comparePositions(a: Position, b: Position): number {return a.cha
 export function contentsIndex(book: Ebook, position: Position): number {
   const entries = bookContents(book);
   let current = -1;
+  if (book.format === 'PDF') {
+    for (let i = 0; i < entries.length; i++) if (comparePositions(entries[i]!.position, position) <= 0 && (current < 0 || comparePositions(entries[i]!.position, entries[current]!.position) >= 0)) current = i;
+    return current;
+  }
   for (let i = 0; i < entries.length; i++) {if (comparePositions(entries[i]!.position, position) > 0) break; current = i;}
   return current;
 }
 export function chapterInfo(book: Ebook, position: Position): {header: string; label: string; title: string; number?: number; total: number} {
   position = normalizePosition(book, position);
+  if (book.format === 'PDF') {
+    const page = book.chapters[position.chapter]!, number = position.chapter + 1;
+    const printed = page.pageLabel && page.pageLabel !== String(number) ? ` (${page.pageLabel})` : '';
+    const entry = bookContents(book)[contentsIndex(book, position)];
+    return {header: `PAGE ${number} / ${book.chapters.length}`, label: `Page ${number}${printed}`, title: entry?.title || page.title, total: book.chapters.length};
+  }
   const chapters = chapterEntries(book), entries = bookContents(book);
   const section = book.chapters[position.chapter]!;
   const entry = entries[contentsIndex(book, position)];
@@ -151,7 +175,8 @@ export function chapterInfo(book: Ebook, position: Position): {header: string; l
   const beforeFirst = chapters[0] && comparePositions(position, chapters[0].position) < 0;
   return {header: beforeFirst ? 'FRONT MATTER' : entry?.kind === 'part' ? 'PART' : chapters.length ? 'SECTION' : `SECTION ${position.chapter + 1} / ${book.chapters.length}`, label: title, title, total: chapters.length};
 }
-export function countLabel(entry: Pick<Entry, 'chapters' | 'chapterCount'>): string {
+export function countLabel(entry: Pick<Entry, 'chapters' | 'chapterCount' | 'format'>): string {
+  if (entry.format === 'PDF') return `${entry.chapters} page${entry.chapters === 1 ? '' : 's'}`;
   const count = entry.chapterCount || entry.chapters, noun = entry.chapterCount ? 'chapter' : 'section';
   return `${count} ${noun}${count === 1 ? '' : 's'}`;
 }

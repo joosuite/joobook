@@ -3,7 +3,7 @@ import {homedir} from 'node:os';
 import {join, resolve, dirname} from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {librarySchema, preferencesSchema, chapterEntries, chapterInfo, type Library, type Entry, type Ebook} from './model.js';
-import {readEbook} from './ebook.js';
+import {readEbook, type ReadOptions} from './ebook.js';
 
 export function defaultHome(): string {return join(process.env.XDG_DATA_HOME || join(homedir(), '.local', 'share'), 'joobook');}
 export function expandPath(path: string): string {return resolve(path === '~' ? homedir() : path.startsWith('~/') ? join(homedir(), path.slice(2)) : path);}
@@ -51,8 +51,8 @@ export class LibraryStore {
     const next = structuredClone(this.data); change(next);
     const valid = librarySchema.parse(next); this.persist(valid); this.data = valid;
   }
-  async import(file: string): Promise<Ebook> {
-    const {book, path} = await readEbook(expandPath(file));
+  async import(file: string, options: ReadOptions = {}): Promise<Ebook> {
+    const {book, path} = await readEbook(expandPath(file), options);
     this.update(data => {
       const existing = data.books.find(entry => entry.id === book.id);
       if (existing) {existing.path = path; existing.chapterCount = chapterEntries(book).length; existing.location = chapterInfo(book, existing.position).label;}
@@ -63,15 +63,15 @@ export class LibraryStore {
     });
     return book;
   }
-  async open(entry: Entry): Promise<Ebook> {
-    const {book} = await readEbook(entry.path);
+  async open(entry: Entry, options: ReadOptions = {}): Promise<Ebook> {
+    const {book} = await readEbook(entry.path, options);
     if (book.id !== entry.id) throw new Error('The source file has changed. Import it as a new book to keep existing notes anchored to the original text.');
     const count = chapterEntries(book).length, location = chapterInfo(book, entry.position).label;
     if (entry.chapterCount !== count || entry.location !== location) this.update(data => {const saved = data.books.find(b => b.id === entry.id)!; saved.chapterCount = count; saved.location = location;});
     return book;
   }
-  async relink(id: string, file: string): Promise<void> {
-    const {book, path} = await readEbook(expandPath(file));
+  async relink(id: string, file: string, options: ReadOptions = {}): Promise<void> {
+    const {book, path} = await readEbook(expandPath(file), options);
     if (book.id !== id) throw new Error('This is a different edition or file. Choose the original book to preserve the positions of your notes.');
     this.update(data => {const entry = data.books.find(b => b.id === id); if (!entry) throw new Error('Book no longer exists.'); entry.path = path;});
   }
@@ -79,7 +79,7 @@ export class LibraryStore {
     const entry = this.data.books.find(b => b.id === id);
     if (!entry) throw new Error('Book no longer exists.');
     const lines = [entry.title, entry.author, '', 'NOTES', ''];
-    const label = (position: Entry['position']) => book ? chapterInfo(book, position).label : `Section ${position.chapter + 1}`;
+    const label = (position: Entry['position']) => book ? chapterInfo(book, position).label : `${entry.format === 'PDF' ? 'Page' : 'Section'} ${position.chapter + 1}`;
     for (const note of entry.notes) lines.push(`${label(note.position)}, character ${note.position.offset}`, `> ${note.quote}`, '', note.text, '');
     lines.push('BOOKMARKS', '');
     for (const mark of entry.bookmarks) lines.push(mark.name, `${label(mark.position)}, character ${mark.position.offset}`, mark.quote, '');
