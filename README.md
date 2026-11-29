@@ -1,13 +1,13 @@
 # joobook
 
-Read local EPUB and TXT books in a terminal. joobook remembers your position and
+Read local EPUB, TXT, and text-based PDF books in a terminal. joobook remembers your position and
 saves bookmarks and passage notes. It uses TypeScript, React, and Ink.
 
-![joobook running with a demonstration library](assets/screenshots/library.png)
+![joobook running with a demonstration library](https://unpkg.com/joobook@0.2.1/assets/screenshots/library.png)
 
 ## Install
 
-Requires Node.js 22 or newer.
+Requires Node.js 22.13 or newer.
 
 ```sh
 npm install -g joobook
@@ -18,6 +18,7 @@ Open a book directly:
 
 ```sh
 joobook ~/Books/book.epub
+joobook ~/Books/book.pdf
 ```
 
 ## Library and reading
@@ -35,8 +36,8 @@ the library. `q` in the library or `Ctrl+C` saves the reading position and quits
 | Key | Action |
 | --- | --- |
 | `t` | Open the table of contents |
-| `[` / `]` | Previous / next chapter |
-| `g` | Jump to `50%`, a percentage, or `ch 7` |
+| `[` / `]` | Previous / next chapter or PDF page |
+| `g` | Jump to a percentage, `ch 7`, or PDF page `p 42` |
 | `/` | Search the whole book; filter title or author in the library |
 | `f` | Toggle focus reading; change shelf in the library |
 | `b` / `m` | Add a bookmark / list bookmarks |
@@ -79,7 +80,7 @@ at a time. A corrupted library produces an error and is left in place.
 ## Options
 
 ```text
-joobook [options] [book.epub | book.txt ...]
+joobook [options] [book.epub | book.txt | book.pdf ...]
 
 --home PATH       Use a different library directory
 --theme NAME      system, dark, or light; override the saved preference
@@ -113,9 +114,20 @@ and row groups retain their values. Use the usual arrow and page keys to read
 through a table; search, bookmarks, and notes keep their original source anchors.
 Nested table text remains inside its parent cell.
 
+PDFs with selectable text reflow to the reading width. The reader shows the
+physical page number and preserves blank pages. Use `[` and `]` to move between
+PDF pages, or `g` followed by `p 42` to jump to page 42. Arrow and page keys scroll
+through screens of text. Contents uses the PDF outline when available and lists
+pages otherwise. Search, bookmarks, and passage notes use PDF page positions.
+Text extraction handles ordinary prose and common two-column layouts; complex
+layouts and tables may lose their original arrangement.
+
 This is a text reader. It skips pictures, styles, audio, and scripts. It does
-not support PDF, DRM-protected books, or image-only books. Files have a 64 MiB
-import limit and EPUB text has a 128 MiB expanded limit. Search shows up to
+not support OCR, password-protected PDFs, DRM-protected books, or image-only books.
+Pages without selectable text show a message. Files have a 64 MiB import limit;
+EPUB text has a 128 MiB expanded limit, and PDFs are limited to 10,000 pages and
+64 million extracted characters. PDF loading shows page progress and supports
+cancellation with `Esc`. Search shows up to
 1,000 matches. Clipboard copy uses `pbcopy` on macOS, `clip.exe` on Windows,
 or `wl-copy`, `xclip`, or `xsel` on Linux. Notes export works without a clipboard.
 
@@ -139,9 +151,9 @@ npm run check
 npm test
 ```
 
-The tests cover EPUB 2/3 parsing, Unicode wrapping and search, persistence,
+The [tests](https://github.com/joosuite/joobook/tree/main/test) cover EPUB 2/3 parsing, Unicode wrapping and search, persistence,
 duplicate detection, relinking, import, reading, notes, settings, removal,
-and compact layouts. The original screen comps remain in `design/`.
+and compact layouts.
 
 To regenerate screenshots of actual terminal output with a temporary sample
 library:
@@ -150,7 +162,8 @@ library:
 npm run screenshots
 ```
 
-The TypeScript capture script renders the running Ink app in a virtual terminal
+The [TypeScript capture script](https://github.com/joosuite/joobook/blob/main/scripts/capture-screenshots.tsx)
+renders the running Ink app in a virtual terminal
 and writes PNG and text captures using Node.js. Screenshots use original
 demonstration content and do not read your saved library. Pass a capture name
 to regenerate one view, for example `npm run screenshots -- reader-wide`.

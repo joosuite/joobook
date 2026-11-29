@@ -1,14 +1,15 @@
 #!/usr/bin/env node
 import React from 'react';
 import {parseArgs} from 'node:util';
+import {readFileSync} from 'node:fs';
 import {render} from 'ink';
 import {App} from './app.js';
 import {LibraryStore} from './store.js';
 import {clean, type Ebook, type Preferences} from './model.js';
 
-const help = `joobook · read local EPUB and TXT ebooks in your terminal
+const help = `joobook · read local EPUB, TXT, and PDF ebooks in your terminal
 
-Usage: joobook [options] [book.epub | book.txt ...]
+Usage: joobook [options] [book.epub | book.txt | book.pdf ...]
 
   --home PATH        Store the library, positions, and notes here
   --theme NAME       system, dark, or light; overrides the saved theme
@@ -22,7 +23,8 @@ File arguments import books. The first file opens after import unless --library
 is supplied. With no file arguments, joobook resumes your last book by default.
 
 In the app: i imports, Enter reads, ? lists shortcuts, and Ctrl+C saves and quits.
-Original book files stay in place. Node.js 22+ is required.
+Original book files stay in place. PDF requires selectable text; OCR is not supported.
+Node.js 22.13+ is required.
 `;
 
 export async function main() {
@@ -31,7 +33,10 @@ export async function main() {
     'no-alt-screen': {type: 'boolean'}, help: {type: 'boolean', short: 'h'}, version: {type: 'boolean', short: 'v'},
   }});
   if (values.help) {process.stdout.write(help); return;}
-  if (values.version) {process.stdout.write('joobook 0.1.0\n'); return;}
+  if (values.version) {
+    const {version} = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as {version: string};
+    process.stdout.write(`joobook ${version}\n`); return;
+  }
   if (values.theme && !['system', 'dark', 'light'].includes(values.theme)) throw new Error('--theme must be system, dark, or light.');
   if (values.list && positionals.length) throw new Error('--list cannot be combined with files to import.');
   if (!values.list && (!process.stdin.isTTY || !process.stdout.isTTY)) throw new Error('joobook needs an interactive terminal. Use --list to inspect your library or --help for usage.');

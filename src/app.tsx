@@ -22,12 +22,12 @@ export type AppProps = {store: LibraryStore; initialBook?: Ebook; initialId?: st
 const names: Record<View, string> = {library: 'library', reader: 'reading', contents: 'contents', find: 'find in book', bookmarks: 'bookmarks', notes: 'notes', select: 'select passage', note: 'edit note', goto: 'go to position', import: 'import local books', importing: 'importing books', 'import-error': 'import results', preferences: 'preferences', help: 'keyboard help', confirm: 'confirm', unavailable: 'book unavailable', rename: 'rename bookmark', error: 'error details'};
 const HELP = [
   'LIBRARY', '↑/↓             Move selection', 'Enter           Open or resume book', 'i               Import local files', '/               Filter title or author', 's               Sort: recent, title, author', 'f               Shelf: all, reading, unread, finished', 'd               Remove book, then confirm', 'q               Save and quit', '',
-  'READING', '←/→ or PgUp/Dn  Previous / next page', '↑/↓             Scroll one line', '[ / ]           Previous / next chapter', 'g               Go to percentage or ch N', 't               Contents', '/               Find text in the whole book', 'b               Bookmark this position', 'm               List bookmarks', 'a               List notes', 'v               Select passage', 'f               Toggle focus reading', 'Esc             Back to library', '',
+  'READING', '←/→ or PgUp/Dn  Previous / next screen', '↑/↓             Scroll one line', '[ / ]           Previous / next chapter or PDF page', 'g               Go to percentage, ch N, or PDF p N', 't               Contents', '/               Find text in the whole book', 'b               Bookmark this position', 'm               List bookmarks', 'a               List notes', 'v               Select passage', 'f               Toggle focus reading', 'Esc             Back to library', '',
   'SELECTION AND NOTES', 'Arrows          Extend selected passage', 'Shift+arrows    Extend selected passage', 'n               Write a note on the selection', 'y               Copy passage to clipboard', 'Ctrl+S          Save note', 'Enter           New line in note editor', 'Esc             Cancel editor, keep selection', '',
   'BOOKMARKS AND NOTES', 'Enter           Jump to saved position', 'r               Rename bookmark', 'e               Edit note', 'd               Delete, then confirm', 'x               Export notes and bookmarks', '',
   'FILE BROWSER', '↑/↓             Move selection', 'Enter           Open directory or import selection', 'Space           Select or unselect a file', 'a               Select all visible books', 'p               Type a file or directory path', 'Backspace       Parent directory', 'Esc             Cancel remaining imports / back', '',
   'EVERYWHERE', ',               Preferences', '?               This help', '!               Read the full current error', 'Esc             Back or cancel', 'Ctrl+C          Save position and quit', '',
-  'EPUB and TXT only. Images, CSS, and DRM are not supported.', 'TXT accepts UTF-8 or UTF-16. UTF-16 needs a byte-order mark.', 'Books stay in their source folders. joobook stores positions and notes.', 'Vim shortcuts can be enabled in preferences.',
+  'EPUB, TXT, and text-based PDF. Images, CSS, and DRM are not supported.', 'PDF has no OCR. Scanned and password-protected PDFs are not supported.', 'TXT accepts UTF-8 or UTF-16. UTF-16 needs a byte-order mark.', 'Books stay in their source folders. joobook stores positions and notes.', 'Vim shortcuts can be enabled in preferences.',
 ];
 
 export function App({store, initialBook, initialId, startLibrary = false, size, theme: overrideTheme}: AppProps) {
@@ -58,6 +58,8 @@ export function App({store, initialBook, initialId, startLibrary = false, size, 
   const [folder, setFolder] = useState(store.data.preferences.importFolder || homedir());
   const [files, setFiles] = useState<FileItem[]>([]), [chosen, setChosen] = useState<string[]>([]);
   const [results, setResults] = useState<ImportResult[]>([]), [queueSize, setQueueSize] = useState(0), [importName, setImportName] = useState('');
+  const [pageProgress, setPageProgress] = useState<{done: number; total: number}>();
+  const readAbort = useRef<AbortController | undefined>(undefined);
   const cancelled = useRef(false), mounted = useRef(true), opening = useRef(false), importToken = useRef(0);
   const settings = view === 'preferences' ? prefs : store.data.preferences;
   const theme = view === 'preferences' ? prefs.theme : overrideTheme || settings.theme;
@@ -74,6 +76,7 @@ export function App({store, initialBook, initialId, startLibrary = false, size, 
   const matches = useMemo(() => book ? searchBook(book, query) : [], [book, query]);
   const contents = useMemo(() => book ? bookContents(book) : [], [book]);
   const numberedChapters = useMemo(() => book ? chapterEntries(book) : [], [book]);
+  const gotoHint = book?.format === 'PDF' ? `Enter 0–100% or p 1–${book.chapters.length}.` : numberedChapters.length ? `Enter 0–100% or ch 1–${numberedChapters.length}.` : 'Enter 0–100%.';
   const helpLines = useMemo(() => HELP.flatMap(text => wrapText(text, Math.max(2, w - 6)).map(l => l.text)), [w]);
   const rowStep = view === 'bookmarks' || view === 'notes' || view === 'find' ? (w < 60 ? 4 : 5) : 2;
   const listRows = Math.max(1, Math.floor((h - 11) / rowStep));
@@ -87,25 +90,33 @@ export function App({store, initialBook, initialId, startLibrary = false, size, 
   };
   const flush = useRef(savePosition); flush.current = savePosition;
   useEffect(() => {const timer = setTimeout(() => {flush.current();}, 200); return () => clearTimeout(timer);}, [position, bookId]);
-  useEffect(() => {mounted.current = true; return () => {mounted.current = false; flush.current();};}, []);
-  const quit = () => {if (savePosition()) exit();};
+  useEffect(() => {mounted.current = true; return () => {mounted.current = false; readAbort.current?.abort(); flush.current();};}, []);
+  const quit = () => {if (savePosition()) {readAbort.current?.abort(); exit();}};
   const go = (p: Position, renderedLine?: number) => {if (book) {
     const normalized = normalizePosition(book, p); positionRef.current = normalized; setPosition(normalized);
     setReadingCursor(renderedLine === undefined ? undefined : {book: book.id, chapter: normalized.chapter, offset: normalized.offset, width: textWidth, index: renderedLine});
   }};
   const route = (next: View) => {setView(next); setCursor(0); setForm(null); setError(''); setNotice('');};
   const startForm = (kind: Form, value = '') => {setForm(kind); setInput(editor(value)); setError('');};
+  function readingOptions() {
+    const controller = new AbortController(); readAbort.current = controller; setPageProgress(undefined);
+    return {signal: controller.signal, onProgress: (done: number, total: number) => {if (mounted.current && !controller.signal.aborted) setPageProgress({done, total});}};
+  }
   async function openBook(entry: Entry) {
     if (opening.current) return; opening.current = true;
     if (!savePosition()) {opening.current = false; return;}
     setBusy(true); setNotice('Opening ' + entry.title + '…'); setError('');
     try {
-      const loaded = await store.open(entry);
+      const loaded = await store.open(entry, readingOptions());
       if (!mounted.current) return;
       if (!write(data => {data.lastBook = entry.id; data.books.find(b => b.id === entry.id)!.opened = new Date().toISOString();})) return;
       setBook(loaded); setBookId(entry.id); const p = normalizePosition(loaded, entry.position); positionRef.current = p; setPosition(p); setReadingCursor(undefined); setFocus(false); route('reader');
-    } catch (e) {setBook(undefined); setBookId(entry.id); setUnavailableError(clean((e as Error).message)); setError(''); setNotice(''); setDetailScroll(0); setView('unavailable'); setForm(null);}
-    finally {opening.current = false; if (mounted.current) setBusy(false);}
+    } catch (e) {
+      if (!mounted.current) return;
+      if (readAbort.current?.signal.aborted) {route('library'); setNotice('Opening cancelled.');}
+      else {setBook(undefined); setBookId(entry.id); setUnavailableError(clean((e as Error).message)); setError(''); setNotice(''); setDetailScroll(0); setView('unavailable'); setForm(null);}
+    }
+    finally {opening.current = false; readAbort.current = undefined; if (mounted.current) {setBusy(false); setPageProgress(undefined);}}
   }
   useEffect(() => {
     if (initialBook) {write(data => {data.lastBook = initialBook.id; const entry = data.books.find(b => b.id === initialBook.id); if (entry) entry.opened = new Date().toISOString();}); return;}
@@ -116,7 +127,7 @@ export function App({store, initialBook, initialId, startLibrary = false, size, 
     let live = true; setFiles([]); setBusy(true);
     readdir(folder, {withFileTypes: true}).then(items => {
       if (!live) return;
-      const visible = items.filter(f => !f.name.startsWith('.') && (f.isDirectory() || ['.epub', '.txt'].includes(extname(f.name).toLowerCase()))).map(f => ({name: f.name, path: join(folder, f.name), directory: f.isDirectory()}));
+      const visible = items.filter(f => !f.name.startsWith('.') && (f.isDirectory() || ['.epub', '.txt', '.pdf'].includes(extname(f.name).toLowerCase()))).map(f => ({name: f.name, path: join(folder, f.name), directory: f.isDirectory()}));
       visible.sort((a, b) => Number(b.directory) - Number(a.directory) || a.name.localeCompare(b.name));
       if (dirname(folder) !== folder) visible.unshift({name: '../', path: dirname(folder), directory: true});
       setFiles(visible); setCursor(0); setError('');
@@ -130,7 +141,8 @@ export function App({store, initialBook, initialId, startLibrary = false, size, 
     for (const path of paths) {
       if (cancelled.current || !mounted.current || importToken.current !== token) break;
       setImportName(basename(path)); await nextTurn();
-      try {await store.import(path); completed.push({name: basename(path)});} catch (e) {completed.push({name: basename(path), error: clean((e as Error).message)});}
+      try {await store.import(path, readingOptions()); completed.push({name: basename(path)});} catch (e) {if (!cancelled.current) completed.push({name: basename(path), error: clean((e as Error).message)});}
+      finally {readAbort.current = undefined; if (mounted.current) setPageProgress(undefined);}
       if (!mounted.current) break;
       setResults([...completed]); refresh(v => v + 1); await nextTurn();
     }
@@ -143,8 +155,8 @@ export function App({store, initialBook, initialId, startLibrary = false, size, 
   async function chooseFile(path: string) {
     if (returnView === 'unavailable' && active) {
       setBusy(true);
-      try {await store.relink(active.id, path); refresh(v => v + 1); await openBook(store.data.books.find(b => b.id === active.id)!);}
-      catch (e) {setError(clean((e as Error).message));} finally {setBusy(false);}
+      try {await store.relink(active.id, path, readingOptions()); refresh(v => v + 1); await openBook(store.data.books.find(b => b.id === active.id)!);}
+      catch (e) {setError(readAbort.current?.signal.aborted ? 'Opening cancelled.' : clean((e as Error).message));} finally {readAbort.current = undefined; setPageProgress(undefined); setBusy(false);}
     } else await importFiles([path]);
   }
   const confirm = (title: string, description: string, back: View, accept: () => void) => {setConfirmation({title, description, back, accept}); setConfirmRemove(false); route('confirm');};
@@ -186,7 +198,7 @@ export function App({store, initialBook, initialId, startLibrary = false, size, 
   function submitForm() {
     if (form === 'filter') {setFilter(input.value); setForm(null); setCursor(0);}
     if (form === 'query') {setQuery(singleLine(input.value)); setForm(null); setCursor(0);}
-    if (form === 'goto' && book) {const p = parseLocation(input.value, book); if (p) {go(p); route('reader');} else setError(numberedChapters.length ? `Enter 0–100% or ch 1–${numberedChapters.length}.` : 'Enter 0–100%.');}
+    if (form === 'goto' && book) {const p = parseLocation(input.value, book); if (p) {go(p); route('reader');} else setError(gotoHint);}
     if (form === 'rename' && active) {
       const mark = active.bookmarks[cursor]; if (!mark) return;
       if (!input.value.trim()) {setError('Enter a bookmark name.'); return;}
@@ -205,8 +217,8 @@ export function App({store, initialBook, initialId, startLibrary = false, size, 
     const left = key.leftArrow || (vim && keyInput === 'h'), right = key.rightArrow || (vim && keyInput === 'l');
     if (key.ctrl && keyInput === 'c') {cancelled.current = true; quit(); return;}
     if (w < 36 || h < 17) {if (keyInput === 'q') quit(); return;}
-    if (view === 'importing') {if (key.escape) {cancelled.current = true; setNotice('Finishing current file; remaining imports cancelled.');} return;}
-    if (busy) {if (key.escape && view === 'import') {setBusy(false); route(returnView);} return;}
+    if (view === 'importing') {if (key.escape) {cancelled.current = true; readAbort.current?.abort(); setNotice('Cancelling imports…');} return;}
+    if (busy) {if (key.escape) {if (readAbort.current) readAbort.current.abort(); else if (view === 'import') {setBusy(false); route(returnView);}} return;}
     if (view === 'error') {
       if (key.escape) {setView(errorDetail?.back || 'library'); setForm(errorDetail?.form || null); setCursor(errorDetail?.cursor || 0); return;}
       const count = wrapText(errorDetail?.text || '', w - 6).length;
@@ -284,6 +296,7 @@ export function App({store, initialBook, initialId, startLibrary = false, size, 
       if (key.pageDown || right || keyInput === ' ') {scroll(pageLines); return;}
       if (key.pageUp || left) {scroll(-pageLines); return;}
       if (keyInput === '[' || keyInput === ']') {
+        if (book.format === 'PDF') {go({chapter: clamp(position.chapter + (keyInput === ']' ? 1 : -1), 0, book.chapters.length - 1), offset: 0}); return;}
         const targets = numberedChapters.length ? numberedChapters : contents;
         const current = numberedChapters.length ? numberedChapters.findIndex(entry => entry.number === chapterInfo(book, position).number) : contentsIndex(book, position);
         const target = targets[clamp(current + (keyInput === ']' ? 1 : -1), 0, targets.length - 1)];
@@ -296,6 +309,7 @@ export function App({store, initialBook, initialId, startLibrary = false, size, 
       if (keyInput === 'm') route('bookmarks');
       if (keyInput === 'a') route('notes');
       if (keyInput === 'v') {
+        if (!book.chapters[position.chapter]!.text.trim()) {setNotice('This page has no selectable text.'); return;}
         let index = lines.findIndex((line, i) => i >= lineIndex && line.end > line.start);
         if (index < 0) index = lineIndex;
         const line = lines[index]!;
@@ -360,7 +374,7 @@ export function App({store, initialBook, initialId, startLibrary = false, size, 
   const row = (y: number, text: string, style: Style = 'text') => grid.row(y, text, style);
   const statusY = h - 5, ruleY = h - 3;
   grid.row(0, 'joobook', 'accent'); grid.text(12, 0, names[view], 'muted', w - 14);
-  if (w >= 90) grid.text(w - 22, 0, 'LOCAL · EPUB / TXT', 'muted');
+  if (w >= 90) grid.text(w - 22, 0, 'LOCAL · EPUB/TXT/PDF', 'muted');
   grid.rule(1); grid.rule(ruleY);
   const footer = (text: string) => {grid.clear(0, h - 2, w, 2); return grid.wrap(2, h - 2, text, w - 4, 'muted', 2);};
   const status = (text: string, style: Style = 'muted') => {grid.clear(0, statusY, w, 2); return grid.wrap(2, statusY, text, w - 4, style, 2);};
@@ -383,7 +397,7 @@ export function App({store, initialBook, initialId, startLibrary = false, size, 
     const listWidth = wide ? split - 6 : w - 4, listY = wide ? 7 : 6;
     if (!books.length) {
       row(8, store.data.books.length ? 'No books match this shelf or filter.' : 'Your library is empty.', 'accent');
-      grid.wrap(2, 11, store.data.books.length ? '/ edit filter · f change shelf' : 'Add an EPUB or a text file to start reading.', w - 4);
+      grid.wrap(2, 11, store.data.books.length ? '/ edit filter · f change shelf' : 'Add an EPUB, TXT, or PDF file to start reading.', w - 4);
       row(15, 'i  Import a book', 'accent');
       if (h > 25) {row(20, 'Or open one from your shell:', 'muted'); row(22, 'joobook ~/Books/alice.epub');}
     } else books.slice(start, start + visible).forEach((b, i) => {
@@ -419,6 +433,7 @@ export function App({store, initialBook, initialId, startLibrary = false, size, 
     const actualStart = focus && view === 'reader' ? 3 : startY;
     const capacity = Math.max(1, Math.floor((statusY - actualStart - 1) / (settings.spacing === 'relaxed' ? 2 : 1)));
     const top = Math.min(lineIndex, Math.max(0, lines.length - 1));
+    if (book.format === 'PDF' && !book.chapters[position.chapter]!.text.trim()) grid.wrap(x, actualStart, 'No selectable text on this page. It may be blank or contain only images.', textWidth, 'muted', capacity);
     lines.slice(top, top + capacity).forEach((line, index) => {
       const y = actualStart + index * (settings.spacing === 'relaxed' ? 2 : 1);
       const parts = line.parts || [{text: line.text, start: line.start, end: line.end, style: 'text' as const}];
@@ -438,13 +453,13 @@ export function App({store, initialBook, initialId, startLibrary = false, size, 
     });
     if (view === 'select') {status(`VISUAL · ${Math.abs(selection.cursor - selection.anchor)} characters selected`); footer('Arrows extend  n add note  y copy  Esc cancel');}
     else if (focus) {status(`${Math.floor(progress(book, position))}%`); footer('f show controls');}
-    else {status(`${truncate(book.title, Math.max(10, w - 30))} · ${Math.floor(progress(book, position))}%`); footer(wide ? '←/→ page  ↑/↓ scroll  t contents  / find  b bookmark  a notes  ? help' : '←/→ page  ↑/↓ scroll  ? help');}
+    else {status(`${truncate(book.title, Math.max(10, w - 30))} · ${Math.floor(progress(book, position))}%`); footer(book.format === 'PDF' ? wide ? '←/→ screen  ↑/↓ scroll  [/] PDF page  g jump  t contents  / find  b bookmark  a notes  ? help' : '←/→ screen  [/] PDF page  g jump  ? help' : wide ? '←/→ page  ↑/↓ scroll  t contents  / find  b bookmark  a notes  ? help' : '←/→ page  ↑/↓ scroll  ? help');}
   } else if (view === 'contents' && book) {
     const visible = Math.max(1, Math.floor((h - 10) / 2)), start = Math.max(0, cursor - visible + 1);
-    const count = numberedChapters.length ? `${numberedChapters.length} chapters` : `${contents.length} sections`;
+    const count = book.format === 'PDF' ? `${book.chapters.length} pages` : numberedChapters.length ? `${numberedChapters.length} chapters` : `${contents.length} sections`;
     const pw = wide ? Math.floor(w * .46) : w - 2; grid.box(1, 3, pw, h - 9, `Contents · ${count}`, true);
     const current = contentsIndex(book, position);
-    contents.slice(start, start + visible).forEach((c, i) => {const n = start + i, label = c.kind === 'chapter' ? String(c.number).padStart(2) : '  ', text = `${n === current ? '>' : ' '} ${label}  ${'  '.repeat(Math.min(3, c.depth))}${c.title}`; if (n === cursor) grid.selected(3, 5 + i * 2, text, pw - 4); else grid.clipped(3, 5 + i * 2, text, pw - 4);});
+    contents.slice(start, start + visible).forEach((c, i) => {const n = start + i, label = book.format === 'PDF' ? `p${c.position.chapter + 1}` : c.kind === 'chapter' ? String(c.number).padStart(2) : '  ', text = `${n === current ? '>' : ' '} ${label}  ${'  '.repeat(Math.min(3, c.depth))}${c.title}`; if (n === cursor) grid.selected(3, 5 + i * 2, text, pw - 4); else grid.clipped(3, 5 + i * 2, text, pw - 4);});
     if (wide) {const x = pw + 5; grid.text(x, 6, 'READING POSITION', 'muted'); grid.wrap(x, 9, chapterInfo(book, position).title, w - x - 3, 'accent', 3); grid.wrap(x, 14, book.chapters[position.chapter]!.text.slice(position.offset, position.offset + 600), w - x - 4, 'muted', Math.max(1, h - 21));}
     status(`Entry ${cursor + 1} / ${contents.length} · > current section`); footer('↑/↓ select  Enter jump  Esc reading');
   } else if (['bookmarks', 'notes', 'find'].includes(view) && book) {
@@ -470,7 +485,7 @@ export function App({store, initialBook, initialId, startLibrary = false, size, 
     if (form === 'query') {drawEditor(5, 1, '/ '); footer('Enter search  Esc cancel');}
   } else if (view === 'goto' || view === 'rename') {
     page(view === 'goto' ? 'Go to position' : 'Rename bookmark');
-    grid.wrap(3, 6, view === 'goto' ? numberedChapters.length ? `Enter 0–100% or ch 1–${numberedChapters.length}.` : 'Enter 0–100%.' : 'Enter a name for this bookmark.', w - 6, 'muted', 2);
+    grid.wrap(3, 6, view === 'goto' ? gotoHint : 'Enter a name for this bookmark.', w - 6, 'muted', 2);
     drawEditor(10, Math.max(1, h - 19)); footer('Enter save  Esc cancel');
   } else if (view === 'note' && book) {
     page('Edit note');
@@ -484,7 +499,7 @@ export function App({store, initialBook, initialId, startLibrary = false, size, 
     if (form !== 'path') row(5, returnView === 'unavailable' ? 'Locate the original book file' : 'TYPE   NAME', 'muted');
     const visible = Math.max(1, Math.floor((h - 12) / 2)), start = Math.max(0, cursor - visible + 1);
     files.slice(start, start + visible).forEach((f, i) => {const text = `${f.directory ? '[dir]' : chosen.includes(f.path) ? '[+]' : '[ ]'}  ${f.name}${f.directory && f.name !== '../' ? '/' : ''}`; if (start + i === cursor) grid.selected(2, 7 + i * 2, '> ' + text); else grid.clipped(2, 7 + i * 2, '  ' + text, w - 4);});
-    if (!files.length && !busy) grid.wrap(2, 8, 'No EPUB or TXT files here. Press p to type a different path.', w - 4, 'muted', 4);
+    if (!files.length && !busy) grid.wrap(2, 8, 'No EPUB, TXT, or PDF files here. Press p to type a different path.', w - 4, 'muted', 4);
     status(`${chosen.length} selected · originals stay on disk`); footer('Space select  Enter open/import  p path  Esc');
     if (form === 'path') {drawEditor(5, 2); footer('Enter open path  Esc cancel');}
   } else if (view === 'importing') {
@@ -492,7 +507,7 @@ export function App({store, initialBook, initialId, startLibrary = false, size, 
     const shown = results.slice(-Math.max(1, Math.floor((h - 16) / 2)));
     shown.forEach((r, i) => grid.clipped(2, 7 + i * 2, `${r.error ? '[!]' : '[ok]'} ${r.name}`, w - 4, r.error ? 'error' : 'ok'));
     grid.clipped(2, statusY - 3, '[..] ' + importName, w - 4, 'accent');
-    status(notice || 'Reading text and chapter metadata…'); footer('Esc cancel remaining imports');
+    status(notice || (pageProgress ? `Reading PDF pages · ${pageProgress.done} / ${pageProgress.total}` : 'Reading text and contents…')); footer('Esc cancel imports');
   } else if (view === 'import-error') {
     const result = results[clamp(cursor, 0, Math.max(0, results.length - 1))];
     row(3, `${results.filter(r => !r.error).length} imported · ${results.filter(r => r.error).length} failed`, 'muted');
@@ -536,7 +551,7 @@ export function App({store, initialBook, initialId, startLibrary = false, size, 
     details.slice(start, start + count).forEach((line, i) => grid.text(3, 5 + i, line.text, 'text', w - 6));
     status(`Line ${start + 1} / ${details.length}`); footer('↑/↓ scroll  PgUp/Dn page  Esc back');
   }
-  if (busy && view !== 'importing') status(notice || 'Loading…');
+  if (busy && view !== 'importing') {status(pageProgress ? `Reading PDF pages · ${pageProgress.done} / ${pageProgress.total}` : notice || 'Loading…'); if (readAbort.current) footer('Esc cancel opening');}
   if (notice && !busy && view !== 'importing') status(notice, 'ok');
   if (error && view !== 'unavailable' && view !== 'error') {status(error, 'error'); footer('! full error  Esc back');}
   return <Terminal grid={grid} theme={theme}/>;

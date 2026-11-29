@@ -3,9 +3,12 @@ import {test, afterEach} from 'node:test';
 import assert from 'node:assert/strict';
 import {setTimeout as pause} from 'node:timers/promises';
 import {unlink, writeFile} from 'node:fs/promises';
+import {join} from 'node:path';
 import {render, cleanup} from 'ink-testing-library';
 import {App} from '../src/app.js';
 import {fixture, chapterFixture, tableFixture} from './helpers.js';
+import {pdfFixture} from './pdf-fixture.js';
+import {readEbook} from '../src/ebook.js';
 
 afterEach(cleanup);
 type Rendered = ReturnType<typeof render>;
@@ -14,6 +17,38 @@ async function until(app: Rendered, pattern: RegExp) {
   assert.match(app.lastFrame() || '', pattern); await pause(40);
 }
 async function press(app: Rendered, key: string) {app.stdin.write(key); await pause(80);}
+test('PDF browser import, page jumps, contents, search, bookmarks, and notes work together', async () => {
+  const f = await fixture(); let app: Rendered | undefined;
+  try {
+    const path = join(f.directory, 'manual.pdf'); await writeFile(path, pdfFixture());
+    const {book} = await readEbook(path);
+    f.store.update(data => {data.preferences.importFolder = f.directory;});
+    app = render(<App store={f.store} startLibrary size={{columns: 100, rows: 36}}/>);
+    await until(app, /Your library is empty/); await press(app, 'i'); await until(app, /manual\.pdf/);
+    await press(app, 'p'); await press(app, '\x15'); await press(app, path); await press(app, '\r'); await until(app, /1 book imported/);
+    await press(app, '\r'); await until(app, /PAGE 1 \/ 3/);
+    await press(app, ']'); await until(app, /PAGE 2 \/ 3/); await until(app, /No selectable text on this page/);
+    await press(app, 'v'); await until(app, /This page has no selectable text/);
+    await press(app, 'b'); await until(app, /Bookmark saved/);
+    await press(app, 'g'); await until(app, /p 1–3/); await press(app, 'p 4'); await press(app, '\r'); await until(app, /Enter 0–100% or p 1–3/);
+    await press(app, '\x15'); await press(app, 'p 1'); await press(app, '\r'); await until(app, /PAGE 1 \/ 3/);
+    await press(app, 't'); await until(app, /Contents · 3 pages/); await until(app, /Practical exercise/);
+    await press(app, '\x1b[F'); await press(app, '\r'); await until(app, /PAGE 3 \/ 3/);
+    await press(app, '/'); await until(app, /Enter search/); await press(app, 'Needle'); await press(app, '\r'); await until(app, /1 matches/);
+    assert.match(app.lastFrame()!, /Page 3 \(1\)/);
+    await press(app, '\r'); await until(app, /Needle passage/);
+    await press(app, 'v'); await press(app, 'n'); await until(app, /Your note/);
+    await press(app, 'Keep this PDF passage.'); await press(app, '\x13'); await until(app, /Note saved/);
+    const note = f.store.data.books[0]!.notes[0]!;
+    assert.match(note.quote, /Needle passage/);
+    assert.equal(book.chapters[note.position.chapter]!.text.slice(note.position.offset, note.end), note.quote);
+    app.rerender(<App store={f.store} startLibrary size={{columns: 36, rows: 18}}/>);
+    await pause(100); assert.deepEqual(f.store.data.books[0]!.notes[0], note);
+    await press(app, '\x1b'); await press(app, 'm'); await until(app, /Page 2 \(ii\)/);
+    await press(app, '\r'); await until(app, /PAGE 2 \/ 3/);
+    assert.equal(f.store.data.books[0]!.bookmarks[0]!.position.chapter, 1);
+  } finally {app?.unmount(); await f.dispose();}
+});
 test('tables scroll across borders, reflow on resize, and keep searchable note anchors', async () => {
   const f = await fixture(); let app: Rendered | undefined;
   try {
